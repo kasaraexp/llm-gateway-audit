@@ -1,0 +1,33 @@
+{
+  "name": "llm-gateway-audit",
+  "version": "1.0.0",
+  "description": "Independent zero-dependency CLI to audit any AI API gateway for real Prompt Caching, hidden system prompts, Cyrillic tokenizer fingerprints, and >16 KB streaming stability.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "llm-gateway-audit": "./bin/cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "start": "node ./bin/cli.mjs"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "keywords": [
+    "llm",
+    "ai-api",
+    "prompt-caching",
+    "claude-code",
+    "codex-cli",
+    "deepseek",
+    "gateway-audit",
+    "benchmark",
+    "anti-spoofing"
+  ],
+  "homepage": "https://rullm.org/audit/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kasaraexp/llm-gateway-audit.git"
+  }
+}
