@@ -1,13 +1,13 @@
-# llm-gateway-audit
+# llm-gateway-audit (v2.0.0 · RGS-1.0)
 
-Независимый CLI без внешних зависимостей для проверки **любого AI API-шлюза** за 15 секунд:
+Независимый open-source CLI (**MIT · 0 зависимостей · Node.js 18+**) и референсная реализация стандарта **[RULLM Gateway Standard v1.0 (RGS-1.0)](./RGS-1.md)** для воспроизводимой проверки **любого AI API-шлюза**:
 
-1. **Реальный Prompt Caching (Cold → Warm)** — проверяет проброс `cache_control` (`/v1/messages`) и `prompt_cache_key` (`/v1/responses`), измеряет фактический `cache_read` (%) и падение задержки.
-2. **Скрытый System Prompt** — отправляет минимальный запрос `"OK"` и ловит прокси, которые тайно подмешивают тысячи входных токенов.
-3. **Отпечаток кириллического токенизатора** — прогоняет эталонную русскую спецификацию и выводит точный `input_tokens` + `returnedModel` (помогает выявлять подмену семейства моделей).
-4. **Проверка стриминга > 16 КБ (40 КБ JSON + SSE)** — диагностирует сетевой троттлинг ~16 КБ и обрывы длинных потоковых ответов.
+1. **Claude (Anthropic · 100 баллов)** — нативный `/v1/messages`, **3-шаговая криптографическая проверка живых подписей Live-Signed на Opus 5.6 и Fable 5.2** (свежая `sig1` → round-trip + уникальная `sig2` → обязательный **HTTP 400** на испорченной подписи против реплея и вырезания `thinking`), Ephemeral Prompt Cache, скрытый system prompt, Tool Use и 40 КБ SSE-стрим.
+2. **GPT / Codex (OpenAI · 100 баллов)** — двойной протокол `/v1/responses` + `/v1/chat/completions` (с авто-фолбэком `max_completion_tokens`), Strict JSON Schema, Prompt Caching (`prompt_cache_key`), скрытый промпт и SSE TTFT.
+3. **Gemini (Google · 100 баллов)** — стабильность стриминга, 40 КБ контекстная игла + кэш, **динамический PNG Vision OCR** (генерация на лету случайного 4-значного PNG без внешних библиотек) и Function Calling.
+4. **DeepSeek (100 баллов)** — точность RU-логики и `reasoning_content`, Prefix Cache, **3× параллельный burst TTFT** (ловит перегруженные релеи с 503) и JSON Object Mode.
 
-> Сравнительная таблица 18 шлюзов РФ и Казахстана с методикой и формой публикации воспроизводимых логов: **[RULLM.ORG/audit/](https://rullm.org/audit/)**
+> Публичный рейтинг, спецификация RGS-1.0 и автоматический листинг шлюзов: **[RULLM.ORG/methodology/#rgs1](https://rullm.org/methodology/#rgs1)** · **[RULLM.ORG/submit/](https://rullm.org/submit/)**
 
 ---
 
@@ -17,61 +17,58 @@
 git clone https://github.com/kasaraexp/llm-gateway-audit.git
 cd llm-gateway-audit
 
-# 1. Проверка Anthropic Messages (/v1/messages) — Claude Code / DeepSeek
+# 1. Полный 4-семейный бенчмарк RGS-1.0 (авто-выбор моделей из /v1/models)
+node ./bin/cli.mjs --rgs1 \
+  --base-url https://YOUR_GATEWAY/v1 \
+  --api-key "$API_KEY" \
+  --markdown --out rgs1-report.md
+
+# 2. Точечная 3-шаговая проверка Live-Signed (живая подпись на лету) для Opus 5.6 или Fable 5.2
+node ./bin/cli.mjs --live-sign-only \
+  --base-url https://YOUR_GATEWAY/v1 \
+  --model claude-opus-5-6 \
+  --api-key "$API_KEY"
+
+# 3. Классическая проверка одной модели (Prompt Cache + скрытый промпт + 40 KB SSE)
 node ./bin/cli.mjs \
   --base-url https://YOUR_GATEWAY/v1 \
   --api-key "$API_KEY" \
   --model deepseek-v4-1-flash \
   --protocol anthropic
-
-# 2. Проверка OpenAI Responses (/v1/responses) — Codex CLI
-node ./bin/cli.mjs \
-  --base-url https://YOUR_GATEWAY/v1 \
-  --api-key "$API_KEY" \
-  --model gpt-6.2-sol \
-  --protocol responses \
-  --markdown --out audit-report.md
 ```
 
-### Примеры поддерживаемых протоколов
+### Ручное указание моделей в `--rgs1` (опционально)
 
-| Протокол (`--protocol`) | Эндпоинт | Поля кэша | Основные клиенты |
-|---|---|---|---|
-| `anthropic` | `POST /v1/messages` | `cache_control: ephemeral` → `cache_read_input_tokens` | Claude Code, DeepSeek Harness (`dsh`), Anthropic SDK |
-| `responses` | `POST /v1/responses` | `prompt_cache_key` → `input_tokens_details.cached_tokens` | OpenAI Codex CLI, OpenAI Responses SDK |
-| `openai` | `POST /v1/chat/completions` | `prompt_tokens_details.cached_tokens` / `prompt_cache_hit_tokens` | Cursor, Cline, Aider, n8n, Dify |
+```bash
+node ./bin/cli.mjs --rgs1 \
+  --base-url https://YOUR_GATEWAY/v1 \
+  --api-key "$API_KEY" \
+  --claude-opus claude-opus-5-6 \
+  --claude-fable claude-fable-5-2 \
+  --gpt gpt-6.3-astra \
+  --gemini gemini-4-hydrogen \
+  --deepseek deepseek-v4-1-flash \
+  --json
+```
 
 ---
 
-## Ориентиры из независимого аудита (декабрь 2026)
+## Полная методика и авто-листинг
 
-На эталонном русскоязычном тексте (16× Python-спецификация) разные семейства моделей возвращают разный счётчик токенов:
-
-| Модель | Протокол | Токены (рус. блок) | Ожидаемый Warm hit |
-|---|---|---|---|
-| `claude-opus-5-5` | `/v1/messages` | ~2 144 | 90–99% |
-| `deepseek-v4-1-flash` | `/v1/messages` | ~1 654 | 85–96% |
-| `gpt-6.2-sol` | `/v1/responses` | ~1 265 | 90–97% |
-
-Если на повторном запросе `cache_read = 0`, а биллинг списал полную ставку входа — шлюз не пробрасывает Prompt Caching (в кодинг-агентах при 90% кэш-хите это увеличивает чек в 5–15×).
-
-### Полезные ресурсы сообщества
-
-- [Аудит Prompt Caching и защиты от подмены на 18 шлюзах РФ и KZ](https://rullm.org/audit/)
-- [Калькулятор бюджета при 90% кэше и «налоге на кириллицу» +54%](https://rullm.org/calculator/)
-- [Q&A: почему в Claude и Cursor счёт растёт в 6–7× из-за кириллицы и сломанного кэша](https://rullm.org/qa/claude-kirillitsa-54-prompt-caching/)
-- [Q&A: диагностика сетевого троттлинга ~16 КБ на зарубежных хостингах и Cloudflare](https://rullm.org/qa/rossiya-16kb-cloudflare-bez-vpn-api/)
-- [Отправить воспроизводимый лог своего шлюза в открытый рейтинг](https://rullm.org/submit/)
+- Подробная спецификация весов и правил анти-подмены: **[RGS-1.md](./RGS-1.md)**
+- Методика и сравнение шлюзов на сайте: **[RULLM.ORG/methodology/#rgs1](https://rullm.org/methodology/#rgs1)**
+- Аудит Prompt Caching и живой каталог проверенных шлюзов: **[RULLM.ORG/audit/](https://rullm.org/audit/)**
+- Подать свой шлюз на автоматический RGS-1 аудит и 30-дневный мониторинг: **[RULLM.ORG/submit/](https://rullm.org/submit/)**
 
 ---
 
 ## English Summary
 
-`llm-gateway-audit` is a zero-dependency MIT CLI for verifying any OpenAI- or Anthropic-compatible LLM gateway:
-- Runs a **Cold → Warm Prompt Caching probe** (`/v1/messages`, `/v1/responses`, `/v1/chat/completions`).
-- Detects **hidden system prompt injection** via minimal `"OK"` token inspection.
-- Tests **>16 KB payload + SSE streaming stability** (~40 KB UTF-8 JSON upload).
-- Exports clean Markdown or JSON reports for public gateway audits.
+`llm-gateway-audit` v2.0.0 is a zero-dependency MIT CLI implementing **RULLM Gateway Standard v1.0 (RGS-1.0)**:
+- **Claude**: Native `/v1/messages`, **3-step cryptographic Live-Signed check on Opus 5.6 & Fable 5.2** (detects signature replay pools and proxies that strip thinking blocks), Ephemeral Prompt Caching, hidden prompt injection, Tool Use, and 40 KB SSE stability.
+- **GPT / Codex**: Dual `/v1/responses` + `/v1/chat/completions` (`max_completion_tokens` fallback), Strict JSON Schema, Prompt Caching, and SSE TTFT.
+- **Gemini**: On-the-fly pure-Node **PNG Vision OCR** (random 4-digit code), 40 KB Russian Needle + Context Caching, Function Calling, and stream stability.
+- **DeepSeek**: Reasoning/RU fidelity, Prefix Cache, **3× parallel SSE burst TTFT**, and JSON mode.
 
 ### Testing
 
