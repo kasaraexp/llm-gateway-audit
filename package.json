@@ -1,6 +1,6 @@
 {
   "name": "llm-gateway-audit",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Independent zero-dependency CLI implementing RULLM Gateway Standard v3.0 (RGS-3.0): 4-pillar AI API gateway benchmark (Authenticity 35 / Protocol 30 / Speed & tok/s 20 / Sticky & Pool Cache 15) with 2-shot prefix confirmation, 2-point output billing honesty, 3-task dynamic anti-downgrade IQ, Claude Live-Signed, GPT encrypted_content, incremental --family mode, and 1-click anonymized reporting to rullm.org.",
   "type": "module",
   "license": "MIT",

@@ -1,6 +1,6 @@
 # RULLM Gateway Standard v3.0 (RGS-3.0)
 
-**Version:** `RGS-3.0` (`llm-gateway-audit` v4.0.0) · **License:** MIT · **Dependencies:** Zero (pure Node.js 18+)
+**Version:** `RGS-3.0` (`llm-gateway-audit` v4.0.1) · **License:** MIT · **Dependencies:** Zero (pure Node.js 18+)
 
 RGS-3.0 is an open, reproducible technical benchmark for evaluating third-party AI API gateways across 4 frontier model families (**Claude**, **GPT / Codex**, **Gemini**, **DeepSeek**).
 

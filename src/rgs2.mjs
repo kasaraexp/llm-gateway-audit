@@ -276,13 +276,12 @@ function answerMatchesExpected(text, expected) {
   const s = String(text || '').trim();
   if (!s) return false;
   const exp = String(expected).trim();
-  // Match exact integer token (avoiding substring match like "110" matching "10")
   const escaped = exp.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
   const re = new RegExp(`(?<!\\d)${escaped}(?!\\d)`);
-  // Prefer checking last non-empty line first, then full text
-  const lines = s.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const norm = s.replace(/(?<=\d)[,\u00a0\u202f _](?=\d{3}(?!\d))/g, '');
+  const lines = norm.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   if (lines.length && re.test(lines[lines.length - 1])) return true;
-  return re.test(s);
+  return re.test(norm) || re.test(s);
 }
 
 export async function probeDynamicVariantIq({
@@ -472,9 +471,11 @@ export async function probeClaudeLiveSignatureV2({ baseUrl, apiKey, model, fetch
 export async function probeGptEncryptedReasoning({ baseUrl, apiKey, model, fetchImpl = fetch }) {
   const respUrl = resolveEndpoint(baseUrl, 'responses');
   const hdr = buildHeaders(apiKey, 'openai');
-  const a = 31 + crypto.randomInt(35);
-  const b = 27 + crypto.randomInt(35);
-  const expected = String(a * b);
+  const a = 123 + crypto.randomInt(240);
+  const b = 37 + crypto.randomInt(45);
+  const c = 29 + crypto.randomInt(40);
+  const d = 17 + crypto.randomInt(25);
+  const expected = String(a * b + c * d);
 
   const res = await postJson(
     respUrl,
@@ -484,10 +485,10 @@ export async function probeGptEncryptedReasoning({ baseUrl, apiKey, model, fetch
       store: false,
       reasoning: { effort: 'medium' },
       include: ['reasoning.encrypted_content'],
-      max_output_tokens: 768,
-      input: `Compute ${a} * ${b} carefully and reply with ONLY the integer.`,
+      max_output_tokens: 1024,
+      input: `Compute (${a} * ${b}) + (${c} * ${d}) carefully step by step and finish with ONLY the final integer.`,
     },
-    { fetchImpl, timeoutMs: 40000 },
+    { fetchImpl, timeoutMs: 45000 },
   );
   if (res.insufficientCredit) return { ok: false, verdict: 'INSUFFICIENT_CREDIT_402', insufficientCredit: true };
   if (!res.ok || !res.json) {

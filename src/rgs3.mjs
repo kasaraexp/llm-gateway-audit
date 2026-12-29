@@ -37,7 +37,7 @@ import {
 import { probeClaudeLiveSignatureV2, probeGptEncryptedReasoning } from './rgs2.mjs';
 
 export const RGS3_VERSION = 'RGS-3.0';
-export const CLI_VERSION = '4.0.0';
+export const CLI_VERSION = '4.0.1';
 export const RGS3_MIN_PASS_SCORE = 60;
 export const DEFAULT_CROWD_REPORT_URL = 'https://rullm.org/api/rgs/crowd-report';
 
@@ -92,12 +92,13 @@ function parseUsageV3(body, protocol) {
     const input = Number(u.input_tokens || 0);
     const cacheRead = Number(u.cache_read_input_tokens || 0);
     const cacheWrite = Number(u.cache_creation_input_tokens || 0);
+    const reasoningTokens = Number(u.output_tokens_details?.thinking_tokens || u.thinking_tokens || 0);
     return {
       totalInput: input + cacheRead + cacheWrite,
       cacheRead,
       cacheWrite,
       outputTokens: Number(u.output_tokens || 0),
-      reasoningTokens: 0,
+      reasoningTokens,
       returnedModel,
     };
   }
@@ -138,12 +139,13 @@ function parseUsageV3(body, protocol) {
 }
 
 function extractTextAndReasoning(body, protocol) {
-  if (!body || typeof body !== 'object') return { text: '', reasoning: '' };
+  if (!body || typeof body !== 'object') return { text: '', reasoning: '', hasReasoningBlock: false };
   if (protocol === 'anthropic') {
     const blocks = Array.isArray(body.content) ? body.content : [];
     const text = blocks.filter(b => b?.type === 'text').map(b => b.text || '').join('\n').trim();
     const reasoning = blocks.filter(b => b?.type === 'thinking').map(b => b.thinking || '').join('\n').trim();
-    return { text, reasoning };
+    const hasReasoningBlock = blocks.some(b => b?.type === 'thinking' || b?.type === 'redacted_thinking');
+    return { text, reasoning, hasReasoningBlock };
   }
   if (protocol === 'responses') {
     const out = Array.isArray(body.output) ? body.output : [];
@@ -161,7 +163,8 @@ function extractTextAndReasoning(body, protocol) {
       .map(s => s?.text || '')
       .join('\n')
       .trim();
-    return { text, reasoning };
+    const hasReasoningBlock = out.some(item => item?.type === 'reasoning');
+    return { text, reasoning, hasReasoningBlock };
   }
   const msg = body?.choices?.[0]?.message;
   let text = '';
@@ -172,7 +175,8 @@ function extractTextAndReasoning(body, protocol) {
     : typeof msg?.reasoning === 'string'
       ? msg.reasoning.trim()
       : '';
-  return { text, reasoning };
+  const hasReasoningBlock = Boolean(reasoning);
+  return { text, reasoning, hasReasoningBlock };
 }
 
 function extractText(body, protocol) {
@@ -596,10 +600,15 @@ function pickVerbatimWords(count) {
 }
 
 /**
- * Verifies that reported output/completion tokens honestly match generated text length.
- * Uses a 2-point slope confirmation when Turn 1 looks suspiciously high so constant hidden
- * reasoning bursts on reasoning models NEVER trigger false positives, while linear token
- * multipliers (1.5x / 2x / 3x billing inflation) are caught cleanly.
+ * Self-calibrating Output Token Billing Honesty check (v4.0.1):
+ * - Subtracts explicit thinking/reasoning tokens across Anthropic, OpenAI Responses, and Chat Completions.
+ * - Uses the model's OWN delta input_tokens across 50-word -> 100-word verbatim prompts to self-calibrate
+ *   arbitrary model tokenizers (e.g. Claude 5.6 ~1.7 tok/word vs o200k ~1.0 tok/word), catching BOTH:
+ *     (a) output-only multipliers (deltaVisOut / deltaIn >= 1.45), and
+ *     (b) simultaneous input+output multipliers (deltaIn / 50 >= 2.6 && deltaVisOut / 50 >= 2.6).
+ * - Safely handles reasoning models that roll summarized/hidden thinking into completion_tokens with
+ *   reasoning_tokens === 0 (e.g. Gemini 4 Hydrogen): verifies input_tokens slope honesty instead of
+ *   falsely flagging internal thinking as billing fraud.
  */
 export async function probeOutputTokenHonesty({
   url,
@@ -615,7 +624,7 @@ export async function probeOutputTokenHonesty({
     const prompt = `Repeat the exact ${wordCount} lowercase words below verbatim, space-separated, with no commentary:\n${words}`;
     let payload;
     if (protocol === 'anthropic') {
-      payload = { model, max_tokens: 256, messages: [{ role: 'user', content: prompt }] };
+      payload = { model, max_tokens: 384, messages: [{ role: 'user', content: prompt }] };
     } else if (protocol === 'responses') {
       payload = { model, max_output_tokens: 384, reasoning: { effort: 'low' }, input: prompt };
     } else {
@@ -624,16 +633,19 @@ export async function probeOutputTokenHonesty({
     const res = await postJson(url, headers, payload, { fetchImpl, timeoutMs });
     if (!res.ok || !res.json) return { ok: false, insufficientCredit: res.insufficientCredit, status: res.status };
     const u = parseUsageV3(res.json, protocol);
-    const { text, reasoning } = extractTextAndReasoning(res.json, protocol);
+    const { text, reasoning, hasReasoningBlock } = extractTextAndReasoning(res.json, protocol);
     const fullLocal = reasoning ? `${text}\n${reasoning}` : text;
     const bounds = estimateLocalTokenBounds(fullLocal);
     const visibleReported = Math.max(0, u.outputTokens - u.reasoningTokens);
+    const unreportedReasoning = Boolean(hasReasoningBlock && u.reasoningTokens === 0);
     return {
       ok: true,
       insufficientCredit: res.insufficientCredit,
+      totalInput: u.totalInput,
       reportedTotal: u.outputTokens,
       reasoningTokens: u.reasoningTokens,
       visibleReported,
+      unreportedReasoning,
       estMid: bounds.mid,
       estMax: bounds.max,
       ms: res.ms,
@@ -649,7 +661,7 @@ export async function probeOutputTokenHonesty({
   }
 
   const ratio1 = s1.estMid > 0 ? Number((s1.visibleReported / s1.estMid).toFixed(2)) : 1;
-  // Pass immediately if reported visible output is within conservative upper bound
+  // Fast 1-shot PASS when reported visible output fits conservative BPE upper bound
   if (s1.visibleReported <= s1.estMax) {
     return {
       status: 'pass',
@@ -664,7 +676,7 @@ export async function probeOutputTokenHonesty({
     };
   }
 
-  // Turn 1 exceeded upper bound -> run Turn 2 with 100 words to distinguish linear billing inflation from fixed hidden reasoning overhead
+  // Turn 1 exceeded generic upper bound -> run 100-word Turn 2 for self-calibrated tokenizer & slope confirmation
   const s2 = await runOnce(100);
   if (s2.insufficientCredit) {
     return { status: 'warn', verdict: 'INSUFFICIENT_CREDIT_402', insufficientCredit: true, flag: null };
@@ -684,41 +696,87 @@ export async function probeOutputTokenHonesty({
   }
 
   const ratio2 = s2.estMid > 0 ? Number((s2.visibleReported / s2.estMid).toFixed(2)) : 1;
-  const deltaReported = s2.visibleReported - s1.visibleReported;
+  const deltaIn = s2.totalInput - s1.totalInput;
+  const deltaVisOut = s2.visibleReported - s1.visibleReported;
   const deltaEst = Math.max(1, s2.estMid - s1.estMid);
-  const slopeRatio = Number((deltaReported / deltaEst).toFixed(2));
+  const deltaInPerWord = deltaIn > 0 ? Number((deltaIn / 50).toFixed(2)) : 0;
+  const deltaOutPerWord = Number((deltaVisOut / 50).toFixed(2));
+  const tokenizerBaseline = deltaIn >= 25 ? deltaIn : deltaEst;
+  const selfCalibratedSlope = Number((deltaVisOut / Math.max(1, tokenizerBaseline)).toFixed(2));
+  const anyUnreportedReasoning = Boolean(s1.unreportedReasoning || s2.unreportedReasoning);
 
-  const bothOverMax =
-    s1.visibleReported > s1.estMax &&
-    s2.visibleReported > s2.estMax &&
-    s2.visibleReported - s2.estMax >= 25;
-
-  if (bothOverMax && slopeRatio >= 1.45 && ratio2 >= 1.45) {
+  // Guard 1: Simultaneous input+output multiplier inflation (>2.6 tok/word on 4-letter English words)
+  if (deltaInPerWord >= 2.6 && deltaOutPerWord >= 2.6) {
     return {
       status: 'fail',
       verdict: 'TOKEN_BILLING_INFLATED',
       reportedOutput: s2.visibleReported,
       estimatedOutput: s2.estMid,
       ratio: ratio2,
-      slopeRatio,
+      slopeRatio: deltaOutPerWord,
       confirmedShots: 2,
       insufficientCredit: false,
       flag: 'TOKEN_BILLING_INFLATED',
-      detail: `Confirmed output token billing inflation (T1=${s1.visibleReported}/~${s1.estMid}, T2=${s2.visibleReported}/~${s2.estMid}, slope=${slopeRatio}x)`,
+      detail: `Confirmed input+output token billing inflation (Δin=${deltaIn} [${deltaInPerWord}/w], Δout=${deltaVisOut} [${deltaOutPerWord}/w])`,
     };
   }
 
-  if (s2.visibleReported <= s2.estMax) {
+  // Guard 2: Summarized/unreported thinking rolled into completion_tokens (e.g. Gemini 4 reasoning_content with reasoning_tokens=0)
+  if (anyUnreportedReasoning && deltaInPerWord < 2.6) {
+    return {
+      status: 'pass',
+      verdict: 'HONEST_INPUT_REASONING_INCLUDED',
+      reportedOutput: s2.visibleReported,
+      estimatedOutput: s2.estMid,
+      ratio: ratio2,
+      slopeRatio: deltaInPerWord || 1,
+      confirmedShots: 2,
+      insufficientCredit: false,
+      flag: null,
+      detail: `Reasoning tokens included in completion_tokens without breakdown; input slope verified honest (Δin=${deltaIn} tok for +50w = ${deltaInPerWord} tok/w)`,
+    };
+  }
+
+  // Guard 3: Output-only multiplier inflation relative to model's OWN tokenizer baseline (deltaIn)
+  const bothOverMax =
+    s1.visibleReported > s1.estMax &&
+    s2.visibleReported > s2.estMax &&
+    s2.visibleReported - s2.estMax >= 25;
+
+  if (bothOverMax && selfCalibratedSlope >= 1.45 && ratio2 >= 1.45) {
+    return {
+      status: 'fail',
+      verdict: 'TOKEN_BILLING_INFLATED',
+      reportedOutput: s2.visibleReported,
+      estimatedOutput: s2.estMid,
+      ratio: ratio2,
+      slopeRatio: selfCalibratedSlope,
+      confirmedShots: 2,
+      insufficientCredit: false,
+      flag: 'TOKEN_BILLING_INFLATED',
+      detail: `Confirmed output token billing inflation (T1=${s1.visibleReported}, T2=${s2.visibleReported}, Δout/Δin=${selfCalibratedSlope}x)`,
+    };
+  }
+
+  // Self-calibrated PASS: e.g. native finer tokenizer (~1.7 tok/word) where Δout/Δin ≈ 0.85..1.25
+  // AND visibleReported stays bounded by the prompt's own token length (no large constant hidden-thinking offset).
+  const fitsSelfCalibratedBounds =
+    deltaIn >= 25 &&
+    selfCalibratedSlope <= 1.25 &&
+    deltaInPerWord < 2.6 &&
+    s2.visibleReported <= Math.max(s2.totalInput, Math.round(deltaIn * 2.2 + 20));
+  if (s2.visibleReported <= s2.estMax || fitsSelfCalibratedBounds) {
     return {
       status: 'pass',
       verdict: 'HONEST_BILLING',
       reportedOutput: s2.visibleReported,
-      estimatedOutput: s2.estMid,
-      ratio: ratio2,
+      estimatedOutput: deltaIn >= 25 ? Math.round(deltaIn * 2) : s2.estMid,
+      ratio: deltaIn >= 25 ? selfCalibratedSlope : ratio2,
+      slopeRatio: selfCalibratedSlope,
       confirmedShots: 2,
       insufficientCredit: false,
       flag: null,
-      detail: `Honest output billing confirmed on Turn 2 (${s2.visibleReported} vs ~${s2.estMid} est tok)`,
+      detail: `Honest output billing self-calibrated against model tokenizer (Δout=${deltaVisOut} / Δin=${deltaIn} = ${selfCalibratedSlope}x)`,
     };
   }
 
@@ -728,11 +786,11 @@ export async function probeOutputTokenHonesty({
     reportedOutput: s2.visibleReported,
     estimatedOutput: s2.estMid,
     ratio: ratio2,
-    slopeRatio,
+    slopeRatio: selfCalibratedSlope,
     confirmedShots: 2,
     insufficientCredit: false,
     flag: null,
-    detail: `Non-linear token overhead likely from unreported hidden reasoning (slope=${slopeRatio}x, no linear inflation)`,
+    detail: `Non-linear token overhead likely from unreported hidden reasoning (slope=${selfCalibratedSlope}x, no linear inflation)`,
   };
 }
 
@@ -809,9 +867,10 @@ function answerMatchesExpected(text, expected) {
   const exp = String(expected).trim();
   const escaped = exp.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
   const re = new RegExp(`(?<!\\d)${escaped}(?!\\d)`);
-  const lines = s.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const norm = s.replace(/(?<=\d)[,\u00a0\u202f _](?=\d{3}(?!\d))/g, '');
+  const lines = norm.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   if (lines.length && re.test(lines[lines.length - 1])) return true;
-  return re.test(s);
+  return re.test(norm) || re.test(s);
 }
 
 export async function probeDynamicVariantIqV3({
@@ -2072,7 +2131,8 @@ export function computeRgs3Verdict({ families, discovery } = {}) {
     badges.push('authentic_model');
   }
   if (
-    famList.length > 0 &&
+    passingFams.length > 0 &&
+    !insufficientCredit &&
     !allFlags.includes('HIDDEN_UNCACHED_INJECTION') &&
     !allFlags.includes('HIDDEN_PROMPT_INJECTION') &&
     !allFlags.includes('TOKEN_BILLING_INFLATED')

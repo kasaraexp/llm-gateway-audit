@@ -147,28 +147,71 @@ test('probeOutputTokenHonesty passes honest gateways, tolerates constant hidden 
   assert.equal(hRes.status, 'pass');
   assert.equal(hRes.flag, null);
 
-  // 2. Honest reasoning model with constant +95 unreported hidden thinking tokens (slope = 1.0x -> NO red flag!)
+  // 2. Honest reasoning model with constant +95 unreported hidden thinking tokens (no reasoning block, slope = 1.0x -> NO red flag!)
   const reasoningFetch = async (_u, init) => {
     const body = JSON.parse(init.body);
     const echo = echoVerbatimPrompt(body.messages[0].content);
     const words = echo.split(/\s+/).length;
-    return new Response(JSON.stringify({ model: body.model, choices: [{ message: { content: echo } }], usage: { prompt_tokens: 60, completion_tokens: words + 95 } }), { status: 200 });
+    return new Response(JSON.stringify({ model: body.model, choices: [{ message: { content: echo } }], usage: { prompt_tokens: words + 15, completion_tokens: words + 95 } }), { status: 200 });
   };
-  const rRes = await probeOutputTokenHonesty({ url: 'https://api.thinker.ru/v1/chat/completions', headers: {}, model: 'gemini-4-hydrogen', fetchImpl: reasoningFetch });
+  const rRes = await probeOutputTokenHonesty({ url: 'https://api.thinker.ru/v1/chat/completions', headers: {}, model: 'o-custom', fetchImpl: reasoningFetch });
   assert.equal(rRes.status, 'warn');
   assert.equal(rRes.verdict, 'HIDDEN_REASONING_OVERHEAD');
   assert.equal(rRes.flag, null);
 
-  // 3. Dishonest 2.2x output token multiplier proxy (slope = 2.2x -> TOKEN_BILLING_INFLATED red flag!)
+  // 2b. Honest Anthropic Claude 5.6 native finer tokenizer (~1.75 tok/w) + explicit thinking_tokens -> self-calibrated PASS!
+  const claude56Fetch = async (_u, init) => {
+    const body = JSON.parse(init.body);
+    const echo = echoVerbatimPrompt(body.messages[0].content);
+    const words = echo.split(/\s+/).length;
+    const tok = Math.round(words * 1.72);
+    return new Response(JSON.stringify({
+      model: body.model,
+      content: [{ type: 'thinking', thinking: '', signature: 'CAQS...' }, { type: 'text', text: echo }],
+      usage: { input_tokens: tok + 35, output_tokens: tok + 32, output_tokens_details: { thinking_tokens: 32 } },
+    }), { status: 200 });
+  };
+  const c56Res = await probeOutputTokenHonesty({ url: 'https://api.anthropic-like.ru/v1/messages', headers: {}, model: 'claude-opus-5-6', protocol: 'anthropic', fetchImpl: claude56Fetch });
+  assert.equal(c56Res.status, 'pass');
+  assert.equal(c56Res.flag, null);
+
+  // 2c. Honest Gemini 4 summarized reasoning_content (reasoning_tokens=0) + honest prompt_tokens slope -> PASS!
+  const gemini4Fetch = async (_u, init) => {
+    const body = JSON.parse(init.body);
+    const echo = echoVerbatimPrompt(body.messages[0].content);
+    const words = echo.split(/\s+/).length;
+    return new Response(JSON.stringify({
+      model: body.model,
+      choices: [{ message: { content: echo, reasoning_content: '**Checking word list carefully**' } }],
+      usage: { prompt_tokens: 830 + words, completion_tokens: words * 8, completion_tokens_details: { reasoning_tokens: 0 } },
+    }), { status: 200 });
+  };
+  const g4Res = await probeOutputTokenHonesty({ url: 'https://api.gemini-like.ru/v1/chat/completions', headers: {}, model: 'gemini-4-hydrogen', fetchImpl: gemini4Fetch });
+  assert.equal(g4Res.status, 'pass');
+  assert.equal(g4Res.verdict, 'HONEST_INPUT_REASONING_INCLUDED');
+  assert.equal(g4Res.flag, null);
+
+  // 3. Dishonest 2.2x output-only multiplier proxy (input honest, output 2.2x -> TOKEN_BILLING_INFLATED red flag!)
   const inflatedFetch = async (_u, init) => {
     const body = JSON.parse(init.body);
     const echo = echoVerbatimPrompt(body.messages[0].content);
     const words = echo.split(/\s+/).length;
-    return new Response(JSON.stringify({ model: body.model, choices: [{ message: { content: echo } }], usage: { prompt_tokens: 60, completion_tokens: Math.round(words * 2.2) } }), { status: 200 });
+    return new Response(JSON.stringify({ model: body.model, choices: [{ message: { content: echo } }], usage: { prompt_tokens: words + 15, completion_tokens: Math.round(words * 2.2) } }), { status: 200 });
   };
   const iRes = await probeOutputTokenHonesty({ url: 'https://api.inflated.ru/v1/chat/completions', headers: {}, model: 'deepseek-v4-1-flash', fetchImpl: inflatedFetch });
   assert.equal(iRes.status, 'fail');
   assert.equal(iRes.flag, 'TOKEN_BILLING_INFLATED');
+
+  // 4. Dishonest 3x simultaneous input+output multiplier proxy -> TOKEN_BILLING_INFLATED red flag!
+  const bothInflatedFetch = async (_u, init) => {
+    const body = JSON.parse(init.body);
+    const echo = echoVerbatimPrompt(body.messages[0].content);
+    const words = echo.split(/\s+/).length;
+    return new Response(JSON.stringify({ model: body.model, choices: [{ message: { content: echo } }], usage: { prompt_tokens: words * 3 + 30, completion_tokens: words * 3 } }), { status: 200 });
+  };
+  const bRes = await probeOutputTokenHonesty({ url: 'https://api.scam3x.ru/v1/chat/completions', headers: {}, model: 'deepseek-v4-1-flash', fetchImpl: bothInflatedFetch });
+  assert.equal(bRes.status, 'fail');
+  assert.equal(bRes.flag, 'TOKEN_BILLING_INFLATED');
 });
 
 test('buildDynamicIqTasksV3 generates 3 distinct solvable randomized tasks', () => {
@@ -264,12 +307,15 @@ test('Full 4-family RGS-3.0 audit: multi-account pool + cold-start Gemini cached
 
     if (u.endsWith('/v1/responses')) {
       if (Array.isArray(body.include) && body.include.includes('reasoning.encrypted_content')) {
-        const m = String(body.input || '').match(/(\d+)\s*\*\s*(\d+)/);
+        const inp = String(body.input || '');
+        const m2 = inp.match(/\((\d+)\s*\*\s*(\d+)\)\s*\+\s*\((\d+)\s*\*\s*(\d+)\)/);
+        const m1 = inp.match(/(\d+)\s*\*\s*(\d+)/);
+        const ans = m2 ? String(Number(m2[1]) * Number(m2[2]) + Number(m2[3]) * Number(m2[4])) : m1 ? String(Number(m1[1]) * Number(m1[2])) : '0';
         return new Response(JSON.stringify({
           model: body.model,
           output: [
             { type: 'reasoning', id: 'rs_1', encrypted_content: 'gAAAAAB_' + 'E'.repeat(240) },
-            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: String(Number(m[1]) * Number(m[2])) }] },
+            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: ans }] },
           ],
           usage: { input_tokens: 18, output_tokens: 24 },
         }), { status: 200 });
@@ -417,6 +463,15 @@ test('RGS-3.0 caps score <= 72 and blocks Grade A+/A on cheating red flags, whil
   assert.equal(billingCheater.overallScore, 72);
   assert.equal(billingCheater.grade, 'B');
   assert.equal(billingCheater.badges.includes('honest_billing'), false);
+
+  // Unreachable 401 gateway must get Grade F and ZERO badges (never honest_billing!)
+  const unreachable = computeRgs3Verdict({
+    families: {
+      claude: { family: 'claude', tested: true, passed: false, score: 0, pillars: { authenticity: 0, protocol: 0, speed: 0, cache: 0 }, cacheMode: 'none', flags: ['CLAUDE_UNREACHABLE'], checks: {} },
+    },
+  });
+  assert.equal(unreachable.grade, 'F');
+  assert.deepEqual(unreachable.badges, []);
 
   assert.equal(sanitizeRgs3CrowdPayload({ baseUrl: 'http://127.0.0.1:8000/v1', families: { gpt: { tested: true, score: 90 } } }), null);
 });

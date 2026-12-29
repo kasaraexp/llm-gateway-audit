@@ -118,8 +118,10 @@ test('RGS-2.0 awards A+ with Claude Live-Signed, GPT Encrypted Reasoning, Dynami
     }
     if (u.endsWith('/v1/responses')) {
       if (Array.isArray(body.include) && body.include.includes('reasoning.encrypted_content')) {
-        const m = String(body.input || '').match(/(\d+)\s*\*\s*(\d+)/);
-        const ans = m ? String(Number(m[1]) * Number(m[2])) : '0';
+        const inp = String(body.input || '');
+        const m2 = inp.match(/\((\d+)\s*\*\s*(\d+)\)\s*\+\s*\((\d+)\s*\*\s*(\d+)\)/);
+        const m1 = inp.match(/(\d+)\s*\*\s*(\d+)/);
+        const ans = m2 ? String(Number(m2[1]) * Number(m2[2]) + Number(m2[3]) * Number(m2[4])) : m1 ? String(Number(m1[1]) * Number(m1[2])) : '0';
         return new Response(
           JSON.stringify({
             model: body.model,
