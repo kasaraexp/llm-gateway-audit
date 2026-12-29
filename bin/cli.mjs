@@ -14,33 +14,43 @@ import {
   runRgs1Audit,
 } from '../src/rgs1.mjs';
 import {
-  CLI_VERSION,
-  DEFAULT_CROWD_REPORT_URL,
   formatRgs2MarkdownReport,
   probeClaudeLiveSignatureV2,
   runRgs2Audit,
   submitRgs2CrowdReport,
 } from '../src/rgs2.mjs';
+import {
+  CLI_VERSION,
+  DEFAULT_CROWD_REPORT_URL,
+  formatRgs3MarkdownReport,
+  runRgs3Audit,
+  submitRgs3CrowdReport,
+} from '../src/rgs3.mjs';
 
 function printHelp() {
-  console.log(`llm-gateway-audit v${CLI_VERSION} (RGS-2.0) — Zero-dependency AI API gateway benchmark, anti-downgrade & anti-spoofing CLI
+  console.log(`llm-gateway-audit v${CLI_VERSION} (RGS-3.0) — Zero-dependency AI API gateway benchmark, anti-downgrade & anti-spoofing CLI
 
 Usage:
-  # 1. Full 4-Family RGS-2.0 Audit (Live-Signed Claude, GPT Encrypted Reasoning, Dynamic Anti-Downgrade IQ,
-  #    Gemini PNG OCR & Prefix Transparency, DeepSeek burst) + 1-click upload to rullm.org
-  node ./bin/cli.mjs --rgs2 --base-url <url> --api-key <key> [--report] [--region RU-MSK] [--markdown] [--json] [--out <file>]
+  # 1. Full 4-Family RGS-3.0 Audit (4 Universal Pillars: Authenticity 35 / Protocol 30 / Speed 20 / Cache 15)
+  node ./bin/cli.mjs --rgs3 --base-url <url> --api-key <key> [--report] [--region RU-MSK] [--markdown] [--json] [--out <file>]
 
-  # 2. Quick Claude Opus 5.6 / Fable 5.2 Live-Signed 3-step cryptographic check
+  # 2. Fast Incremental Single-Family RGS-3.0 Audit (e.g. re-check DeepSeek or Gemini for <$0.01)
+  node ./bin/cli.mjs --rgs3 --family deepseek --base-url <url> --api-key <key>
+
+  # 3. Quick Claude Opus 5.6 / Fable 5.2 Live-Signed 3-step cryptographic check
   node ./bin/cli.mjs --live-sign-only --base-url <url> --model claude-opus-5-6 --api-key <key>
 
-  # 3. Legacy RGS-1.0 4-family benchmark (backwards compatible)
+  # 4. Legacy RGS-2.0 or RGS-1.0 4-family benchmark (100% backwards compatible)
+  node ./bin/cli.mjs --rgs2 --base-url <url> --api-key <key>
   node ./bin/cli.mjs --rgs1 --base-url <url> --api-key <key>
 
-  # 4. Single-Model Classic Audit (Prompt Caching + Hidden Prompt + 40 KB SSE)
+  # 5. Single-Model Classic Audit (Prompt Caching + Hidden Prompt + 40 KB SSE)
   node ./bin/cli.mjs --base-url <url> --model <id> [--api-key <key>] [--protocol anthropic|responses|openai]
 
 Options:
-  --rgs2                  Run RGS-2.0 4-family benchmark (default when --model is omitted)
+  --rgs3                  Run RGS-3.0 4-pillar benchmark (default when --rgs2/--rgs1/--model omitted)
+  --family <list>         Comma-separated families for RGS-3.0 incremental audit (claude,gpt,gemini,deepseek)
+  --rgs2                  Run legacy RGS-2.0 4-family benchmark
   --rgs1                  Run legacy RGS-1.0 4-family suite
   --live-sign-only        Run only the 3-step cryptographic Live-Signed check on --model
   --base-url <url>        Gateway base URL (e.g. https://api.example.com/v1)
@@ -53,7 +63,7 @@ Options:
   --gemini <id>           Override Gemini model ID
   --deepseek <id>         Override DeepSeek model ID
   --report, --share       1-click publish anonymized report to https://rullm.org (API key is NEVER sent)
-  --no-prompt             Do not prompt interactively to upload report after --rgs2 finishes
+  --no-prompt             Do not prompt interactively to upload report after audit finishes
   --report-url <url>      Custom crowd report endpoint (default: ${DEFAULT_CROWD_REPORT_URL})
   --region <code>         Optional region tag for --report (e.g. RU-MSK, KZ-ALA, EU)
   --protocol <name>       anthropic (/v1/messages) | responses (/v1/responses) | openai (/v1/chat/completions)
@@ -65,13 +75,15 @@ Options:
   --version, -v           Print CLI version
   --help, -h              Show this help
 
-RGS-2.0 Specification & Live Crowd Radar: https://rullm.org/methodology/#rgs2`);
+RGS-3.0 Specification & Live Crowd Radar: https://rullm.org/methodology/#rgs3`);
 }
 
 function parseArgs(argv) {
   const opts = {
+    rgs3: false,
     rgs2: false,
     rgs1: false,
+    family: '',
     liveSignOnly: false,
     protocol: 'anthropic',
     repeats: 24,
@@ -92,8 +104,10 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--help' || a === '-h') opts.help = true;
     else if (a === '--version' || a === '-v') opts.version = true;
+    else if (a === '--rgs3') opts.rgs3 = true;
     else if (a === '--rgs2') opts.rgs2 = true;
     else if (a === '--rgs1') opts.rgs1 = true;
+    else if (a === '--family' || a === '--families') opts.family = argv[++i] || '';
     else if (a === '--live-sign-only') opts.liveSignOnly = true;
     else if (a === '--base-url') opts.baseUrl = argv[++i] || '';
     else if (a === '--api-key') opts.apiKey = argv[++i] || '';
@@ -137,7 +151,7 @@ const baseUrl = normalizeBaseUrl(opts.baseUrl);
 
 if (opts.liveSignOnly) {
   const model = opts.model || opts.modelHints.claudeOpus || opts.modelHints.claudeFable || 'claude-opus-5-6';
-  if (!opts.json) console.log(`\nRunning RGS-2.0 3-step Live-Signed cryptographic check on ${baseUrl} (${model})...`);
+  if (!opts.json) console.log(`\nRunning RGS-3.0 3-step Live-Signed cryptographic check on ${baseUrl} (${model})...`);
   const res = await probeClaudeLiveSignatureV2({ baseUrl, apiKey: opts.apiKey, model });
   const out = JSON.stringify(res, null, 2);
   if (opts.out) fs.writeFileSync(opts.out, `${out}\n`, 'utf8');
@@ -145,10 +159,59 @@ if (opts.liveSignOnly) {
   process.exit(res.ok ? 0 : 1);
 }
 
-// Default to RGS-2.0 when --rgs2 is passed OR when user runs without --rgs1/--model
-const runRgs2Mode = opts.rgs2 || (!opts.rgs1 && !opts.model);
+// Default to RGS-3.0 when --rgs3 is passed OR when user runs without --rgs2/--rgs1/--model
+const runRgs3Mode = opts.rgs3 || (!opts.rgs2 && !opts.rgs1 && !opts.model);
 
-if (runRgs2Mode) {
+if (runRgs3Mode) {
+  const report = await runRgs3Audit({
+    baseUrl,
+    apiKey: opts.apiKey,
+    modelHints: opts.modelHints,
+    familiesFilter: opts.family || null,
+    onProgress: !opts.json && !opts.markdown ? msg => console.log(`[RGS-3] ${msg}`) : undefined,
+  });
+  const output = opts.json ? JSON.stringify(report, null, 2) : formatRgs3MarkdownReport(report);
+  if (opts.out) {
+    fs.writeFileSync(opts.out, `${output}\n`, 'utf8');
+    if (!opts.json) console.log(`Saved RGS-3.0 report to ${opts.out}`);
+  } else {
+    console.log(output);
+  }
+
+  let shouldUpload = opts.share;
+  if (!shouldUpload && !opts.noPrompt && !opts.json && !opts.markdown && process.stdin.isTTY && process.stdout.isTTY) {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const answer = await rl.question(
+        '\nОтправить анонимный отчёт RGS-3.0 на rullm.org? (API-ключ НЕ отправляется) [y/N]: ',
+      );
+      shouldUpload = /^y(es)?|д(а)?$/i.test(String(answer || '').trim());
+    } catch {
+      shouldUpload = false;
+    } finally {
+      rl.close();
+    }
+  }
+
+  if (shouldUpload) {
+    const up = await submitRgs3CrowdReport(report, {
+      endpoint: opts.reportUrl,
+      region: opts.region,
+      cliVersion: CLI_VERSION,
+    });
+    if (!opts.json) {
+      if (up.ok) {
+        console.log(`\n✓ Anonymized RGS-3.0 crowd report published! Receipt #${up.id} -> ${up.url}`);
+      } else {
+        console.warn(`\n! Could not upload RGS-3.0 crowd report: ${up.error || 'UNKNOWN_ERROR'}`);
+      }
+    }
+  }
+
+  process.exit(report.verdict.overallScore >= 60 && !report.verdict.insufficientCredit ? 0 : 1);
+}
+
+if (opts.rgs2) {
   const report = await runRgs2Audit({
     baseUrl,
     apiKey: opts.apiKey,

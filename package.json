@@ -1,7 +1,7 @@
 {
   "name": "llm-gateway-audit",
-  "version": "3.0.0",
-  "description": "Independent zero-dependency CLI implementing RULLM Gateway Standard v2.0 (RGS-2.0): 4-family AI API gateway audit with dynamic anti-downgrade IQ variants, Claude Opus 5.6 / Fable 5.2 Live-Signed verification, GPT /v1/responses encrypted reasoning, full-family prompt prefix transparency, Gemini dynamic PNG OCR, and 1-click anonymized reporting to rullm.org.",
+  "version": "4.0.0",
+  "description": "Independent zero-dependency CLI implementing RULLM Gateway Standard v3.0 (RGS-3.0): 4-pillar AI API gateway benchmark (Authenticity 35 / Protocol 30 / Speed & tok/s 20 / Sticky & Pool Cache 15) with 2-shot prefix confirmation, 2-point output billing honesty, 3-task dynamic anti-downgrade IQ, Claude Live-Signed, GPT encrypted_content, incremental --family mode, and 1-click anonymized reporting to rullm.org.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -17,19 +17,23 @@
   "keywords": [
     "llm",
     "ai-api",
-    "rgs-1",
+    "rgs-3",
+    "rgs-2",
     "prompt-caching",
+    "sticky-routing",
+    "token-billing-audit",
     "claude-signature",
     "live-signed",
     "claude-code",
     "codex-cli",
+    "opencode",
     "deepseek",
     "gemini",
     "gateway-audit",
     "benchmark",
     "anti-spoofing"
   ],
-  "homepage": "https://rullm.org/methodology/#rgs1",
+  "homepage": "https://rullm.org/methodology/#rgs3",
   "repository": {
     "type": "git",
     "url": "https://github.com/kasaraexp/llm-gateway-audit.git"
